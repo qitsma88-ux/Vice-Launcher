@@ -1,0 +1,15 @@
+__pycache__/
+*.pyc
+.build-env/
+build/
+dist/
+*.spec
+*.exe
+*.log
+state.json
+launcher-config.json
+settings.ini
+studio-settings.txt
+backups/
+config-backups/
+browser-profile/
