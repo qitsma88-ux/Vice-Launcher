@@ -14,9 +14,9 @@ choice /C YN /M "Build the Windows EXE now"
 if errorlevel 2 exit /b 0
 %PY% -m venv .build-env
 if errorlevel 1 goto fail
-".build-env\Scripts\python.exe" -m pip install pyinstaller==6.11.1
+".build-env\Scripts\python.exe" -m pip install pyinstaller==6.11.1 -r requirements.txt
 if errorlevel 1 goto fail
-".build-env\Scripts\python.exe" -m PyInstaller --noconfirm --clean --onefile --name ViceLauncher --add-data "ui.html;." --add-data "VERSION;." launcher.py
+".build-env\Scripts\python.exe" -m PyInstaller --noconfirm --clean --onefile --windowed --collect-all webview --name ViceLauncher --add-data "ui.html;." --add-data "VERSION;." launcher.py
 if errorlevel 1 goto fail
 echo Created dist\ViceLauncher.exe
 pause

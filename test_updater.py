@@ -29,3 +29,23 @@ try:u.parse_release(bad,'1.1.0')
 except RuntimeError:pass
 else:raise AssertionError('Foreign release asset accepted')
 print('PASS: stable version comparisons, fixed repository, SHA-256 verification and corrupt package rejection.')
+
+manifest={"schema":1,"tag":"v1.2.0","size":len(data),"sha256":digest}
+assert u.parse_manifest(manifest,"1.1.0")["asset_digest"]=="sha256:"+digest
+assert not u.parse_manifest(manifest,"1.2.0")["available"]
+for invalid in ({**manifest,"sha256":"bad"},{**manifest,"tag":"v../evil"},{**manifest,"size":True}):
+    try:u.parse_manifest(invalid,"1.1.0")
+    except (ValueError,RuntimeError):pass
+    else:raise AssertionError("Invalid manifest accepted")
+monitor=u.UpdateMonitor("1.1.0")
+with patch.object(u,"check",return_value=u.parse_manifest(manifest,"1.1.0")) as check:
+    monitor.poll_once()
+    assert monitor.snapshot()["available"] and monitor.snapshot()["checkedAt"]
+    assert monitor.snapshot(True)["checking"] and monitor.wake.is_set()
+    assert check.call_count==1
+with patch.object(u,"check",side_effect=OSError("offline")):
+    monitor.poll_once()
+    assert monitor.snapshot()["error"]=="offline"
+monitor.close()
+assert u.POLL_SECONDS==30
+print("PASS: release manifest validation, cached polling, manual wake and offline state.")

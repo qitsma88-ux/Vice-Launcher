@@ -1,6 +1,6 @@
 """Vice Launcher: a local-only companion for an existing VODKA installation."""
 from __future__ import annotations
-import os, sys, json, secrets, threading, subprocess, shutil, tempfile, time, re, webbrowser, stat
+import os, sys, json, secrets, threading, subprocess, shutil, tempfile, time, re, stat
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
@@ -269,7 +269,7 @@ def status(p):
 def open_folder(s):
     folder(s);require(os.name=='nt','Windows only');os.startfile(s)
 def api(action,p,data):
-    if action=='updateCheck':return updater.check(APP_VERSION)
+    if action=='updateCheck':return MONITOR.snapshot(bool(data.get('manual')))
     if action=='updateInstall':
         info=updater.check(APP_VERSION)
         require(info.get('available') and data.get('version')==info.get('latest'),'Release changed; check for updates again.')
@@ -323,13 +323,38 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as e:
             log('Error: '+str(e));self.reply(400,json.dumps({'error':str(e)}).encode())
 def run():
-    global DB,JOB,SERVER
+    global DB,JOB,SERVER,MONITOR
+    import webview
     HOME.mkdir(parents=True,exist_ok=True);DB=load();JOB=None
     SERVER=ThreadingHTTPServer(('127.0.0.1',0),Handler)
     url=f'http://127.0.0.1:{SERVER.server_port}/{TOKEN}/'
-    edge=next((Path(os.environ.get(k,''))/'Microsoft'/'Edge'/'Application'/'msedge.exe' for k in ('ProgramFiles(x86)','ProgramFiles','LOCALAPPDATA') if (Path(os.environ.get(k,''))/'Microsoft'/'Edge'/'Application'/'msedge.exe').is_file()),None)
-    if edge:subprocess.Popen([str(edge),'--app='+url,'--user-data-dir='+str(HOME/'browser-profile'),'--no-first-run','--disable-background-mode'])
-    else:webbrowser.open(url)
-    log('Vice Launcher started');print('Vice Launcher running. Close via Settings → Exit launcher.');SERVER.serve_forever();SERVER.server_close()
-DB={};JOB=None;SERVER=None
-if __name__=='__main__':run()
+    MONITOR=updater.UpdateMonitor(APP_VERSION)
+    threading.Thread(target=MONITOR.run,daemon=True).start()
+    window=webview.create_window('Vice Launcher',url,width=1350,height=850,min_size=(850,560))
+    closed=threading.Event()
+    window.events.closed += closed.set
+    def serve():
+        SERVER.serve_forever()
+        if not closed.is_set():
+            try:window.destroy()
+            except Exception:pass
+    thread=threading.Thread(target=serve,daemon=True);thread.start()
+    try:
+        log('Vice Launcher desktop window started')
+        webview.start(gui='edgechromium',private_mode=False,storage_path=str(HOME/'webview-profile'))
+    finally:
+        closed.set();MONITOR.close();SERVER.shutdown();thread.join(timeout=2);SERVER.server_close()
+DB={};JOB=None;SERVER=None;MONITOR=None
+if __name__=='__main__':
+    try:
+        if '--self-test' in sys.argv:
+            import webview
+            from webview.platforms import winforms
+            assert (ASSETS/'ui.html').is_file() and APP_VERSION
+        else:run()
+    except Exception as exc:
+        HOME.mkdir(parents=True,exist_ok=True);log('Startup error: '+str(exc))
+        if sys.platform=='win32' and '--self-test' not in sys.argv:
+            import ctypes
+            ctypes.windll.user32.MessageBoxW(None,'Vice Launcher could not start. Install Microsoft Edge WebView2 Runtime if missing. See launcher log.\n\n'+str(exc),'Vice Launcher',0x10)
+        raise
