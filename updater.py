@@ -1,11 +1,12 @@
 """Explicitly approved updates from the fixed Vice Launcher GitHub repository."""
 from __future__ import annotations
-import hashlib, json, os, re, subprocess, sys, tempfile, urllib.request, urllib.error
+import hashlib, json, os, re, subprocess, sys, tempfile, threading, time, urllib.request, urllib.error
 from pathlib import Path
 from urllib.parse import urlsplit
 
 REPO = "qitsma88-ux/Vice-Launcher"
-API = f"https://api.github.com/repos/{REPO}/releases/latest"
+MANIFEST = f"https://github.com/{REPO}/releases/latest/download/update-manifest.json"
+POLL_SECONDS = 30
 MAX_EXE = 150 * 1024 * 1024
 VERSION_PATTERN = re.compile(r"v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)\Z")
 HEX_DIGEST = re.compile(r"[0-9a-f]{64}\Z")
@@ -15,7 +16,7 @@ def version_tuple(value):
     return tuple(map(int,match.groups()))
 def open_url(url):
     if urlsplit(url).scheme!="https":raise RuntimeError("HTTPS required")
-    req=urllib.request.Request(url,headers={"User-Agent":"ViceLauncher-Updater","Accept":"application/vnd.github+json"})
+    req=urllib.request.Request(url,headers={"User-Agent":"ViceLauncher-Updater","Accept":"application/octet-stream","Cache-Control":"no-cache"})
     response=urllib.request.urlopen(req,timeout=20)
     if urlsplit(response.geturl()).scheme!="https":
         response.close();raise RuntimeError("Insecure redirect rejected")
@@ -47,12 +48,48 @@ def parse_release(release,current):
       "release_url":f"https://github.com/{REPO}/releases/tag/{latest}",
       "notes":str(release.get("body") or "")[:6000],
       "asset_digest":executable.get("digest")}
+def parse_manifest(manifest,current):
+    if manifest.get("schema") != 1:raise RuntimeError("Unsupported update manifest")
+    tag=manifest.get("tag","")
+    if not isinstance(tag,str) or not tag.startswith("v"):raise RuntimeError("Invalid release tag")
+    version_tuple(tag)
+    size=manifest.get("size")
+    digest=manifest.get("sha256","")
+    if type(size) is not int or not 1<=size<=MAX_EXE:raise RuntimeError("Unexpected package size")
+    if not isinstance(digest,str) or not HEX_DIGEST.fullmatch(digest):raise RuntimeError("Invalid package digest")
+    base=f"https://github.com/{REPO}/releases/download/{tag}/"
+    return parse_release({"tag_name":tag,"body":manifest.get("notes",""),"assets":[
+        {"name":"ViceLauncher.exe","browser_download_url":base+"ViceLauncher.exe","size":size,"digest":"sha256:"+digest},
+        {"name":"SHA256SUMS.txt","browser_download_url":base+"SHA256SUMS.txt"}]},current)
 def check(current):
-    try:raw=get_bytes(API,2*1024*1024)
-    except urllib.error.HTTPError as exc:
-        if exc.code==404:return {"current":current,"latest":None,"available":False,"message":"No published release yet."}
-        raise
-    return parse_release(json.loads(raw),current)
+    # A release asset avoids the REST API's unauthenticated hourly request quota.
+    raw=get_bytes(MANIFEST,64*1024)
+    return parse_manifest(json.loads(raw.decode("utf-8-sig")),current)
+class UpdateMonitor:
+    def __init__(self,current,interval=POLL_SECONDS):
+        self.current=current;self.interval=interval
+        self.lock=threading.Lock();self.wake=threading.Event();self.stop=threading.Event()
+        self.state={"available":False,"checking":True,"checkedAt":None,"message":"Checking GitHub…"}
+    def snapshot(self,manual=False):
+        with self.lock:
+            if manual and not self.state.get("checking"):
+                self.state["checking"]=True;self.wake.set()
+            return dict(self.state)
+    def poll_once(self):
+        with self.lock:self.state["checking"]=True
+        try:result=check(self.current)
+        except Exception as exc:
+            with self.lock:self.state.update(checking=False,error=str(exc),checkedAt=time.time())
+        else:
+            with self.lock:self.state={**result,"checking":False,"checkedAt":time.time(),"error":""}
+    def run(self):
+        while not self.stop.is_set():
+            started=time.monotonic()
+            self.poll_once()
+            self.wake.wait(max(0,self.interval-(time.monotonic()-started)))
+            self.wake.clear()
+    def close(self):
+        self.stop.set();self.wake.set()
 def checksum_value(raw):
     for line in raw.decode("ascii").splitlines():
         m=re.fullmatch(r"([0-9a-fA-F]{64})\s+\*?ViceLauncher\.exe",line.strip())
